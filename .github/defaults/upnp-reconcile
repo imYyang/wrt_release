@@ -1,0 +1,65 @@
+#!/bin/sh
+
+service=/etc/init.d/miniupnpd
+leases=/var/run/miniupnpd.leases
+tag=upnp-reconcile
+
+# Wait until fw4 has finished applying its rules and running its includes.
+exec 9>/var/run/fw4.lock
+flock -n -x 9 || exit 0
+
+"$service" enabled && "$service" running || exit 0
+[ -s "$leases" ] || exit 0
+wan=$(ubus call network.interface.wan status | jsonfilter -e '@.up')
+[ "$wan" = true ] || exit 0
+iface=$(sed -n 's/^ext_ifname=//p' /var/etc/miniupnpd.conf)
+[ -n "$iface" ] || exit 0
+
+missing_rules() {
+    rules=$(nft -n list chain inet fw4 upnp_prerouting) || return 2
+    printf '%s\n' "$rules" | awk -v now="$(date +%s)" -v iface="$iface" '
+        NR == FNR {
+            if ($1 == "iif" && $2 == "\"" iface "\"" &&
+                $3 == "@nh,72,8" && ($4 == "0x6" || $4 == "0x11") &&
+                $5 == "th" && $6 == "dport" && $8 == "dnat" &&
+                $9 == "ip" && $10 == "to") {
+                protocol = $4 == "0x6" ? "TCP" : "UDP"
+                active[protocol ":" $7 ":" $11] = 1
+            }
+            next
+        }
+        {
+            split($0, lease, ":")
+            if ((lease[1] == "TCP" || lease[1] == "UDP") &&
+                lease[5] ~ /^[0-9]+$/ && (lease[5] == 0 || lease[5] > now)) {
+                key = lease[1] ":" lease[2] ":" lease[3] ":" lease[4]
+                if (!(key in active)) print key
+            }
+        }
+    ' - "$leases"
+}
+
+missing=$(missing_rules) || exit 1
+[ -n "$missing" ] || exit 0
+sleep 1
+missing=$(missing_rules) || exit 1
+[ -n "$missing" ] || exit 0
+
+# miniupnpd can invoke fw4 itself if its base chains are missing.
+for chain in upnp_forward upnp_prerouting upnp_postrouting; do
+    nft list chain inet fw4 "$chain" >/dev/null 2>&1 || exit 1
+done
+
+logger -t "$tag" "Missing DNAT rules: $(printf '%s' "$missing" | tr '\n' ' ')"
+if "$service" restart 9>&-; then
+    for attempt in 1 2 3 4 5; do
+        sleep 1
+        remaining=$(missing_rules) || continue
+        if [ -z "$remaining" ] && "$service" running; then
+            logger -t "$tag" 'Verified active UPnP and NAT-PMP leases after restart'
+            exit 0
+        fi
+    done
+fi
+logger -t "$tag" -p daemon.err 'Failed to restore all active DNAT rules'
+exit 1

@@ -1,0 +1,13 @@
+#!/bin/sh
+
+uci set firewall.upnp_restore=include
+uci set firewall.upnp_restore.type='script'
+uci set firewall.upnp_restore.path='/etc/firewall.d/upnp-restore'
+uci set firewall.upnp_restore.fw4_compatible='1'
+uci commit firewall
+
+mkdir -p /etc/crontabs
+job='* * * * * /etc/firewall.d/upnp-reconcile'
+grep -Fqx "$job" /etc/crontabs/root 2>/dev/null || echo "$job" >> /etc/crontabs/root
+/etc/init.d/cron enable
+exit 0

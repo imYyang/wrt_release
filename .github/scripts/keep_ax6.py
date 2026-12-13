@@ -8,7 +8,7 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 DEVICES = {"redmi_ax6_immwrt", "redmi_ax6_libwrt"}
 REQUIRED_PACKAGES = {
-    "tailscale", "luci-app-firewall",
+    "tailscale", "luci-app-firewall", "flock",
     "frps", "luci-app-frps", "luci-i18n-frps-zh-cn",
     "nlbwmon", "luci-app-nlbwmon", "luci-i18n-nlbwmon-zh-cn",
 }
@@ -60,7 +60,7 @@ def apply_package_policy(core):
     source += "".join(f"CONFIG_PACKAGE_{package}=n\n" for package in sorted(EXCLUDED_PACKAGES))
     base.write_text(source, encoding="utf-8", newline="\n")
 
-    (core / "deconfig/fragments/proxy.config").unlink(missing_ok=True)
+    (core / "deconfig/common/proxy.config").unlink(missing_ok=True)
     for path in (core / "compilecfg").glob("*.ini"):
         source = path.read_text(encoding="utf-8")
         source = re.sub(
@@ -76,6 +76,17 @@ def apply_package_policy(core):
 
 def main():
     core = ROOT / "wrt_core"
+    # Keep the AX6 entry points across the upstream directory migration.
+    for incoming, local, consumer in (
+        ("deconfig/common/compile_base.config", "deconfig/compile_base.config", ROOT / "build.sh"),
+        ("modules/feed_fixes.sh", "modules/feed_source_fixes.sh", core / "update.sh"),
+        ("files/uci-defaults/992_set-wifi-uci.sh", "patches/992_set-wifi-uci.sh", core / "modules/default_settings.sh"),
+    ):
+        if (core / incoming).exists():
+            (core / incoming).replace(core / local)
+            consumer.write_text(consumer.read_text().replace(incoming, local), newline="\n")
+    common = core / "modules/lib/common.sh"
+    common.write_text(common.read_text().replace(" uci-defaults/992_set-wifi-uci.sh ", " "), newline="\n")
     for device in DEVICES:
         for directory, suffix in (("compilecfg", ".ini"), ("deconfig", ".config")):
             path = core / directory / (device + suffix)
@@ -110,7 +121,8 @@ def main():
     apply_overlay_build_hook()
 
     wifi.write_text(
-        '#!/bin/sh\n\nboard_name=$(cat /tmp/sysinfo/board_name)\n\n'
+        re.sub(r'^board_name=.*$', 'board_name=$(cat /tmp/sysinfo/board_name)',
+               source.split("configure_wifi() {", 1)[0], flags=re.M)
         + "\n\n".join(functions)
         + '\n\ncase "${board_name}" in\n'
         + 'redmi,ax6 | \\\n\tredmi,ax6-stock)\n\tredmi_ax6_wifi_cfg\n\t;;\n'
@@ -158,6 +170,8 @@ def apply_status_menu_policy(core):
 
 
 def apply_upnp_policy(core):
+    lease_patch = "999-change-default-leaseduration.patch"
+    (core / "patches" / lease_patch).write_bytes((ROOT / ".github/defaults" / lease_patch).read_bytes())
     path = core / "update.sh"
     source = path.read_text(encoding="utf-8")
     hook = '    python3 "$BASE_PATH/../.github/scripts/fix_upnp_fullcone.py" "$BUILD_DIR"\n'
@@ -193,15 +207,19 @@ def apply_factory_defaults(core):
 
     defaults = ROOT / ".github/defaults/9999_yangwrt_defaults"
     (core / "patches/9999_yangwrt_defaults").write_bytes(defaults.read_bytes())
-    fixes = core / "modules/target_fixes.sh"
+    fixes = core / "modules/default_settings.sh"
     source = fixes.read_text(encoding="utf-8")
     marker = '    # YangWrt factory defaults (managed by keep_ax6.py)'
     if marker not in source:
-        anchor = '    install -Dm544 "$BASE_PATH/patches/992_set-wifi-uci.sh" "$BUILD_DIR/package/base-files/files/etc/uci-defaults/992_set-wifi-uci.sh"'
+        anchor = '    install -Dm544 "$BASE_PATH/files/uci-defaults/991_custom_settings" "$BUILD_DIR/package/base-files/files/etc/uci-defaults/991_custom_settings"'
         if source.count(anchor) != 1:
             raise RuntimeError("Cannot locate upstream default-settings installation")
         block = '''
     # YangWrt factory defaults (managed by keep_ax6.py)
+    local defaults="$BASE_PATH/../.github/defaults" etc="$BUILD_DIR/package/base-files/files/etc"
+    install -Dm755 "$defaults/upnp-restore" "$etc/firewall.d/upnp-restore"
+    install -Dm755 "$defaults/upnp-reconcile" "$etc/firewall.d/upnp-reconcile"
+    install -Dm755 "$defaults/99_yangwrt_upnp" "$etc/uci-defaults/99_yangwrt_upnp"
     install -Dm755 "$BASE_PATH/patches/9999_yangwrt_defaults" "$BUILD_DIR/package/base-files/files/etc/uci-defaults/9999_yangwrt_defaults"
     local dispatcher="$BUILD_DIR/feeds/luci/modules/luci-base/ucode/dispatcher.uc"
     if [ ! -f "$dispatcher" ] || ! grep -qE "duser: '(root|admin)'" "$dispatcher"; then

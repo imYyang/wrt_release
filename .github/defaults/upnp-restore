@@ -1,0 +1,26 @@
+#!/bin/sh
+
+# fw4 rebuilds the UPnP chains during a full reload.
+service=/etc/init.d/miniupnpd
+lease_file=/var/run/miniupnpd.leases
+
+"$service" enabled && "$service" running || exit 0
+wan_up=$(ubus call network.interface.wan status | jsonfilter -e '@.up')
+[ "$wan_up" = true ] || exit 0
+[ -s "$lease_file" ] || exit 0
+awk -F: -v now="$(date +%s)" '
+	($1 == "UDP" || $1 == "TCP") && $5 ~ /^[0-9]+$/ && ($5 == 0 || $5 > now) { valid = 1 }
+	END { exit !valid }
+' "$lease_file" || exit 0
+
+# Avoid calling fw4 recursively while fw4 is running its script includes.
+for chain in upnp_forward upnp_prerouting upnp_postrouting; do
+	nft list chain inet fw4 "$chain" >/dev/null 2>&1 || exit 0
+done
+
+if "$service" restart; then
+	logger -t upnp-restore 'Restarted miniupnpd to restore active leases after fw4 reload'
+else
+	logger -t upnp-restore -p daemon.err 'Failed to restart miniupnpd after fw4 reload'
+	exit 1
+fi
