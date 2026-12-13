@@ -103,6 +103,7 @@ def main():
         functions.append(matches[0])
 
     functions[0] = functions[0].replace(".disabled='0'", ".disabled='1'")
+    functions[0] = functions[0].replace("now_encryption=$(uci -q get ", "now_encryption=$(uci get ")
     functions[1] = functions[1].replace("'Redmi_AX6_5G'", "'YangWrt'").replace("'Redmi_AX6'", "'YangWrt'")
 
     # Do not let new upstream devices reappear in the local build menu.

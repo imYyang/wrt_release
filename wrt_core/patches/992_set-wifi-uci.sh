@@ -41,7 +41,7 @@ configure_wifi() {
 		uci -q delete wireless.radio${radio}.auto_htmode
 		uci -q delete wireless.radio${radio}.channels
 	else
-		local now_encryption=$(uci -q get wireless.default_radio${radio}.encryption)
+		local now_encryption=$(uci get wireless.default_radio${radio}.encryption)
 		if [ -n "$now_encryption" ] && [ "$now_encryption" != "none" ]; then
 			local now_ssid=$(uci -q get wireless.default_radio${radio}.ssid)
 			local now_key=$(uci -q get wireless.default_radio${radio}.key)
